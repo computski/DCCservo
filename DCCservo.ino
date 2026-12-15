@@ -2,13 +2,17 @@
 // 
 /*
     Name:       DCCservo.ino
-    Created:	22/03/2026
+    updated:	2026-12-15
     Author:     Julian Ossowski
 
 	DEPENDENCIES:
 	NRMA DCC decoder library NmraDcc.h
 	Servo library Servo.h
 	The board is set to ATmega328P (Old Bootloader) which is for the Nano with old bootloader.
+
+	Note: if your nano uses a CH340 serial chip, you can fix windows not recognising the chip in Device Manager
+	Go into Ports, find the CH340 item and double-click it
+	Then Port Settings.. Advanced... and tick Enabling the Serial Port Enumerator (SerEnum).  OK and close out.
 
 
 	DESCRIPTION:	 
@@ -141,13 +145,15 @@
 	to a signal (normal aspect signal) will send the command first with power on and then with power off.  This is hardcoded and unfortunately means that Panel Pro
 	cannot support tristate for normal aspect signals.   MAS signals have multiple state codes (up to 254) and do allow for tristate outputs making it possible to
 	multiplex two leds on one output.
+
+	2026-12-15 BUG fix. The 20260410 version would fail to move servos.  Bug caused by random data in the EEPROM from a prior project, this might result
+	in positive vs.timeDelay values which would never be incremented through to zero.  Fixed in this version.
+
 */
 
-#include <DCC_Decoder.h>
 #include <Servo.h>
 #include <EEPROM.h>
 #include <NmraDcc.h>
-#include <stdlib.h>
 
 
 
@@ -177,7 +183,7 @@ uint8_t FactoryDefaultCVIndex = 0;
 /*EEprom and version control*/
 struct CONTROLLER
 {
-	long softwareVersion = 20260322;  //yyyymmdd captured as an integer
+	long softwareVersion = 20261215;  //yyyymmdd captured as an integer
 	bool isDirty = false;  //will be true if eeprom needs a write
 	long long padding;
 };
@@ -410,8 +416,7 @@ void loop() {
 			uint8_t increment = vs.rate>0 ? vs.rate:1;
 			//.timeDelay is used for -ve rate values
 			vs.timeDelay += vs.timeDelay < 0 ? 1 : 0;
-
-
+									
 			switch (vs.state) {
 			case SERVO_NEUTRAL:
 				vs.position = 90;
@@ -420,7 +425,9 @@ void loop() {
 
 			case SERVO_TO_CLOSED:
 				//-ve rotation rate values will slow down movement
-				if (vs.timeDelay != 0) break;
+				//exit early on negative timeDelay values (i.e. the delay) and proceed on zero or positive (positive is an edge case error)
+				//at this point the timeDelay is set correctly to a negative value or zero
+				if (vs.timeDelay <0) break;
 				vs.timeDelay = vs.rate < 0 ? vs.rate : 0;
 
 				//swing toward minPosition, unless invert is true
@@ -439,8 +446,8 @@ void loop() {
 				break;
 
 			case SERVO_TO_THROWN:
-				//-ve roation rate values will slow down movement
-				if (vs.timeDelay != 0) break;
+				//-ve rotation rate values will slow down movement
+				if (vs.timeDelay <0) break;
 				vs.timeDelay = vs.rate < 0 ? vs.rate : 0;
 
 				//swing toward maxPosition unless invert is true
@@ -1234,17 +1241,20 @@ void getSettings(void) {
 		/*use pin 4 onward. set defaults*/
 		int p = BASE_PIN;
 		for (auto& vs : virtualservoCollection) {
-			vs.pin = p;
-			vs.invert = 0;
-			vs.position = 90;
-			vs.swing = 25;
-			vs.continuous = 0;
-			vs.state = SERVO_BOOT;
-			vs.power = false;
-			vs.ignorePowerParameter = true;
-			vs.isServo = true;
-			vs.rate = 0;
+			vs.address = 0;
 			memset(vs.aspectParameters, MAS_EMPTY_VAL, 4 * ASPECT_PARAMETER_SIZE * sizeof(int8_t));
+			vs.continuous = 0;
+			vs.ignorePowerParameter = true;
+			vs.invert = 0;
+			vs.isServo = true;
+			vs.MASstate = 127;
+			vs.pin = p;
+			vs.position = 90;
+			vs.power = false;
+			vs.rate = 0;
+			vs.state = SERVO_BOOT;
+			vs.swing = 25;
+			vs.timeDelay = 0;
 			++p;
 		}
 		/*write back default values*/
@@ -1286,7 +1296,7 @@ void getSettings(void) {
 		//2026-02-13 for some reason, address data is corrupt when reading back pin 3 parameters.
 		//try masking out irrelevant bits.  FFF allows 2048d, whereas 7FF allows upto 2047d
 		vs.address &= 0xFFF;
-
+		vs.timeDelay = 0;
 
 		//initialise the servo driver
 			//servoDriver[i].attach(p);
@@ -1346,8 +1356,8 @@ void EEpromTest(void) {
 		}
 
 	}
-	Serial.println("Writing 0x55");
-	write_data = 0x55;
+	Serial.println("Writing 0x00");
+	write_data = 0x00;
 	for (addr = 0;addr < eepromSize;addr++) EEPROM.write(addr, write_data);
 
 	//verify
